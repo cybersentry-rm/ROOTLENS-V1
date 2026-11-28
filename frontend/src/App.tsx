@@ -1,75 +1,162 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { Activity, ShieldCheck } from 'lucide-react'
 
+import { InvestigationWorkspace } from './components/InvestigationWorkspace'
+import { LandingScreen } from './components/LandingScreen'
+import { incidentSamples, type IncidentSample } from './data/samples'
+import {
+  analyzeFilesLocally,
+  analyzeTextInputs,
+  createTextSource,
+  type AnalysisResult,
+  type ParseProgress,
+} from './lib/localAnalysis'
+
+type BusyState = 'analysis' | 'baseline' | null
+
 function App() {
-  const [backendStatus, setBackendStatus] = useState<'checking' | 'connected' | 'offline'>(
-    'checking',
+  const [analysis, setAnalysis] = useState<AnalysisResult | null>(null)
+  const [baseline, setBaseline] = useState<AnalysisResult | null>(null)
+  const [diffMode, setDiffMode] = useState(false)
+  const [busy, setBusy] = useState<BusyState>(null)
+  const [progress, setProgress] = useState<ParseProgress | null>(null)
+  const [baselineError, setBaselineError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  async function runFiles(files: File[]) {
+    setError(null)
+    setBusy('analysis')
+    setProgress(null)
+    try {
+      const result = await analyzeFilesLocally(files, setProgress)
+      setAnalysis(result)
+      setBaseline(null)
+      setDiffMode(false)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Local analysis failed.')
+    } finally {
+      setBusy(null)
+      setProgress(null)
+    }
+  }
+
+  async function runPastedText(text: string) {
+    setError(null)
+    setBusy('analysis')
+    setProgress(null)
+    try {
+      const source = createTextSource('pasted-logs.txt', text)
+      const result = await analyzeTextInputs([source], setProgress)
+      setAnalysis(result)
+      setBaseline(null)
+      setDiffMode(false)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Local analysis failed.')
+    } finally {
+      setBusy(null)
+      setProgress(null)
+    }
+  }
+
+  async function runSample(sample: IncidentSample) {
+    setError(null)
+    setBusy('analysis')
+    setProgress(null)
+    try {
+      const inputs = sample.files.map((file) => createTextSource(file.name, file.text))
+      const result = await analyzeTextInputs(inputs, setProgress)
+      setAnalysis(result)
+      setBaseline(null)
+      setDiffMode(false)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Sample analysis failed.')
+    } finally {
+      setBusy(null)
+      setProgress(null)
+    }
+  }
+
+  async function runBaseline(files: File[]) {
+    setBaselineError(null)
+    setBusy('baseline')
+    setProgress(null)
+    try {
+      const result = await analyzeFilesLocally(files, setProgress)
+      setBaseline(result)
+      setDiffMode(true)
+    } catch (reason) {
+      setBaselineError(reason instanceof Error ? reason.message : 'Baseline analysis failed.')
+    } finally {
+      setBusy(null)
+      setProgress(null)
+    }
+  }
+
+  function startNewFile() {
+    setAnalysis(null)
+    setBaseline(null)
+    setDiffMode(false)
+    setProgress(null)
+    setBusy(null)
+    setError(null)
+    setBaselineError(null)
+  }
+
+  const currentSample = incidentSamples.find((sample) =>
+    analysis?.files.some((file) => sample.files.some((source) => source.name === file.name)),
   )
 
-  useEffect(() => {
-    const controller = new AbortController()
-
-    fetch('/api/v1/health', { signal: controller.signal })
-      .then((response) => {
-        if (!response.ok) throw new Error('Backend health check failed')
-        return response.json()
-      })
-      .then((data: { status?: string }) => {
-        setBackendStatus(data.status === 'ok' ? 'connected' : 'offline')
-      })
-      .catch((error: unknown) => {
-        if (error instanceof DOMException && error.name === 'AbortError') return
-        setBackendStatus('offline')
-      })
-
-    return () => controller.abort()
-  }, [])
-
   return (
-    <main className="min-h-screen bg-slate-100 text-slate-900">
-      <section className="mx-auto flex min-h-screen max-w-3xl items-center px-6">
-        <div className="w-full rounded-xl border border-slate-200 bg-white p-8 shadow-sm">
-          <div className="mb-8 flex items-center gap-3">
-            <div className="flex h-11 w-11 items-center justify-center rounded-lg bg-blue-950 text-white">
-              <Activity size={24} aria-hidden="true" />
-            </div>
-            <div>
-              <p className="text-sm font-semibold uppercase tracking-widest text-blue-800">CYEROM</p>
-              <h1 className="text-2xl font-bold">RootLens</h1>
-            </div>
-          </div>
-
-          <p className="max-w-xl text-slate-600">
-            Understand what happened. Discover why. Follow the evidence.
-          </p>
-
-          <div className="mt-8 flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 p-4">
-            <div className="flex items-center gap-3">
-              <ShieldCheck size={20} className="text-slate-500" aria-hidden="true" />
-              <div>
-                <p className="text-sm font-semibold">Backend connection</p>
-                <p className="text-sm text-slate-500">FastAPI health endpoint</p>
-              </div>
-            </div>
-            <span
-              className={
-                backendStatus === 'connected'
-                  ? 'rounded-full bg-emerald-100 px-3 py-1 text-sm font-semibold text-emerald-800'
-                  : backendStatus === 'offline'
-                    ? 'rounded-full bg-red-100 px-3 py-1 text-sm font-semibold text-red-800'
-                    : 'rounded-full bg-slate-200 px-3 py-1 text-sm font-semibold text-slate-700'
-              }
-            >
-              {backendStatus === 'checking'
-                ? 'Checking'
-                : backendStatus === 'connected'
-                  ? 'Connected'
-                  : 'Offline'}
-            </span>
-          </div>
+    <div className="app-shell">
+      <header className="app-topbar">
+        <button type="button" className="brand-lockup" onClick={analysis ? startNewFile : undefined} aria-label="RootLens home">
+          <span className="brand-mark"><Activity size={17} /></span>
+          <span className="brand-name">Root<span>Lens</span></span>
+          <i className="brand-divider" />
+          <span className="brand-company">CYEROM</span>
+        </button>
+        <div className="privacy-pill">
+          <ShieldCheck size={15} />
+          <span>100% Local Browser Engine <b>—</b> Zero Data Leaves Your Device</span>
         </div>
-      </section>
-    </main>
+      </header>
+
+      {analysis ? (
+        <InvestigationWorkspace
+          analysis={analysis}
+          baseline={baseline}
+          diffMode={diffMode}
+          baselineBusy={busy === 'baseline'}
+          baselineProgress={busy === 'baseline' ? progress : null}
+          baselineError={baselineError}
+          onNewFile={startNewFile}
+          onAnalyzeBaseline={(files) => void runBaseline(files)}
+          onToggleDiff={() => setDiffMode((value) => !value)}
+          onDismissBaselineError={() => setBaselineError(null)}
+        />
+      ) : (
+        <LandingScreen
+          busy={busy === 'analysis'}
+          progress={busy === 'analysis' ? progress : null}
+          error={error}
+          onAnalyzeFiles={(files) => void runFiles(files)}
+          onAnalyzeText={(text) => void runPastedText(text)}
+          onSample={(sample) => void runSample(sample)}
+        />
+      )}
+
+      <span className="sr-only" aria-live="polite">
+        {busy === 'analysis'
+          ? 'Analyzing logs locally'
+          : busy === 'baseline'
+            ? 'Analyzing baseline locally'
+            : currentSample
+              ? `Loaded sample ${currentSample.title}`
+              : analysis
+                ? 'Investigation results are ready'
+                : 'Ready to analyze local logs'}
+      </span>
+    </div>
   )
 }
 
