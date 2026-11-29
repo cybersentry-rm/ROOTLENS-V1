@@ -1,6 +1,9 @@
 # API and Analysis Contract
 
 All routes use the `/api/v1` prefix. Upload `files` as repeated multipart fields.
+Register or sign in before calling investigation routes. Use the returned bearer
+token in the `Authorization` header. Investigation data is isolated by account.
+
 The analysis request returns and saves one investigation containing:
 
 - File names, byte counts, parsed counts, and non-fatal parser warnings.
@@ -24,6 +27,11 @@ no parseable records is rejected.
 
 ## Endpoints
 
+- `POST /auth/register`: create an account (`email`, `password`; minimum 12
+  characters).
+- `POST /auth/login`: authenticate and receive a bearer session token.
+- `GET /auth/me`: return the current account; requires authentication.
+- `POST /auth/logout`: revoke the current session.
 - `POST /investigations/validate`: parses and returns a preview without saving.
 - `POST /investigations`: parses, analyzes, and stores the investigation.
 - `GET /investigations?limit=50`: lists recent saved investigations.
@@ -40,3 +48,6 @@ Correlation uses a five-minute window plus a shared service/host or a configured
 relationship between detected categories. Events without parseable timestamps
 cannot establish temporal correlation. Nearby healthy/recovery messages are
 shown as context, not as evidence that an earlier failure did not occur.
+Browser-side multi-event chains use a 15-minute window and require comparable
+timestamps and a direct identity or same-host match. Flow-step selection
+cross-filters the findings and raw evidence to the events supporting that step.

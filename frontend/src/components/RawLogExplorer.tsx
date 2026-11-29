@@ -44,10 +44,25 @@ export function RawLogExplorer({
     }
   }, [caseSensitive, query, regexMode])
 
+  const orderedEvents = useMemo(
+    () =>
+      [...events].sort((left, right) => {
+        if (left.timestampMs !== null && right.timestampMs !== null) {
+          return left.timestampMs - right.timestampMs ||
+            left.file.localeCompare(right.file) ||
+            left.lineNumber - right.lineNumber
+        }
+        if (left.timestampMs !== null) return -1
+        if (right.timestampMs !== null) return 1
+        return left.file.localeCompare(right.file) || left.lineNumber - right.lineNumber
+      }),
+    [events],
+  )
+
   const searchedEvents = useMemo(() => {
-    if (!query || !compiled.expression) return query && compiled.error ? [] : events
-    return events.filter((event) => compiled.expression?.test(event.raw) ?? false)
-  }, [compiled, events, query])
+    if (!query || !compiled.expression) return query && compiled.error ? [] : orderedEvents
+    return orderedEvents.filter((event) => compiled.expression?.test(event.raw) ?? false)
+  }, [compiled, orderedEvents, query])
 
   const rows = useMemo(() => {
     if (!expandedId) return searchedEvents

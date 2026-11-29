@@ -82,21 +82,24 @@ export function InvestigationWorkspace({
     () => new Set(severities),
   )
   const [selectedBucket, setSelectedBucket] = useState<string | null>(null)
+  const [selectedFlow, setSelectedFlow] = useState<{ chainId: string; stepIndex: number; eventIds: string[] } | null>(null)
   const [baselineOpen, setBaselineOpen] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [explorerOpen, setExplorerOpen] = useState(true)
   const [ipLabels] = useState(() => new Map<string, string>())
   const exportMenu = useRef<HTMLDivElement>(null)
+  const explorerSection = useRef<HTMLDivElement>(null)
 
   const allSeveritiesSelected = selectedSeverities.size === severities.length
   const visibleEvents = useMemo(
     () =>
       analysis.events.filter((event) => {
         if (selectedBucket && event.bucketId !== selectedBucket) return false
+        if (selectedFlow && !selectedFlow.eventIds.includes(event.id)) return false
         if (selectedCategory !== 'all' && event.category !== selectedCategory) return false
         return allSeveritiesSelected || (event.severity !== 'info' && selectedSeverities.has(event.severity))
       }),
-    [allSeveritiesSelected, analysis.events, selectedBucket, selectedCategory, selectedSeverities],
+    [allSeveritiesSelected, analysis.events, selectedBucket, selectedCategory, selectedFlow, selectedSeverities],
   )
   const visibleFindings = useMemo(
     () =>
@@ -104,10 +107,11 @@ export function InvestigationWorkspace({
         if (selectedCategory !== 'all' && finding.category !== selectedCategory) return false
         if (!selectedSeverities.has(finding.severity)) return false
         if (selectedBucket && !finding.bucketIds.includes(selectedBucket)) return false
+        if (selectedFlow && !finding.eventIds.some((eventId) => selectedFlow.eventIds.includes(eventId))) return false
         if (diffMode && baseline && diffStatus(finding, baseline) === 'same') return false
         return true
       }),
-    [analysis.findings, baseline, diffMode, selectedBucket, selectedCategory, selectedSeverities],
+    [analysis.findings, baseline, diffMode, selectedBucket, selectedCategory, selectedFlow, selectedSeverities],
   )
   const visibleChains = useMemo(() => {
     const eventIds = new Set(visibleEvents.map((event) => event.id))
@@ -127,6 +131,13 @@ export function InvestigationWorkspace({
 
   const maxBucketCount = Math.max(1, ...analysis.buckets.map((bucket) => bucket.eventCount))
   const exportFilename = analysis.files.map((file) => file.name).join(', ')
+  const timedEvents = analysis.events.filter((event) => event.timestampMs !== null)
+  const timeRangeMs = timedEvents.length > 1
+    ? Math.max(...timedEvents.map((event) => event.timestampMs ?? 0)) -
+      Math.min(...timedEvents.map((event) => event.timestampMs ?? 0))
+    : 0
+  const leadFinding = analysis.findings[0]
+  const leadChain = analysis.chains[0]
 
   function toggleSeverity(severity: FindingSeverity) {
     setSelectedSeverities((current) => {
@@ -140,6 +151,18 @@ export function InvestigationWorkspace({
   function exportFile(format: ExportFormat) {
     downloadReport(analysis, format, masking, ipLabels)
     setExportOpen(false)
+  }
+
+  function inspectFlowStep(chainId: string, stepIndex: number, eventIds: string[]) {
+    setSelectedFlow((current) =>
+      current?.chainId === chainId && current.stepIndex === stepIndex
+        ? null
+        : { chainId, stepIndex, eventIds },
+    )
+    setExplorerOpen(true)
+    window.requestAnimationFrame(() =>
+      explorerSection.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
+    )
   }
 
   return (
@@ -240,6 +263,42 @@ export function InvestigationWorkspace({
         </article>
       </section>
 
+      <section className="investigation-story panel" aria-label="Investigation summary">
+        <div className="story-heading">
+          <div>
+            <div className="section-kicker">INVESTIGATOR SUMMARY</div>
+            <h2>{leadChain ? 'Correlated event flow' : leadFinding ? 'Strongest detected signal' : 'No configured detection pattern matched'}</h2>
+          </div>
+          <span className="story-caveat">Rule-based evidence · not proof of cause</span>
+        </div>
+        {leadChain ? (
+          <>
+            <h3>{leadChain.title}</h3>
+            <p>{leadChain.description}</p>
+            <div className="story-meta">
+              <span>{leadChain.eventIds.length} supporting events</span>
+              <span>{leadChain.windowLabel}</span>
+              <span>Click a flow step below to inspect its raw evidence</span>
+            </div>
+          </>
+        ) : leadFinding ? (
+          <>
+            <h3>{leadFinding.title}</h3>
+            <p>{leadFinding.summary} {leadFinding.impact}</p>
+            <div className="story-meta">
+              <span>{leadFinding.count.toLocaleString()} matching events</span>
+              <span>{formatTimestamp(leadFinding.firstSeen, utc)} → {formatTimestamp(leadFinding.lastSeen, utc)}</span>
+              <span>This is an investigation lead; verify it against the surrounding evidence</span>
+            </div>
+          </>
+        ) : (
+          <>
+            <p>No configured rule matched this dataset. That does not establish that the systems were healthy; check the time range, source coverage, and any domain-specific signals.</p>
+            <div className="story-meta"><span>{analysis.totalEvents.toLocaleString()} parsed events reviewed</span></div>
+          </>
+        )}
+      </section>
+
       <section className="timeline-panel panel">
         <div className="timeline-heading">
           <div>
@@ -277,7 +336,7 @@ export function InvestigationWorkspace({
                       return count > 0 ? <i key={severity} style={{ height: `${(count / visible) * 100}%`, background: severityColors[severity] }} /> : null
                     })}
                   </span>
-                  <span className="bar-label">{bucket.label}</span>
+                  <span className="bar-label">{formatBucketLabel(bucket.startMs, utc, timeRangeMs >= 24 * 60 * 60_000)}</span>
                 </button>
               )
             })}
@@ -346,13 +405,27 @@ export function InvestigationWorkspace({
                 <p>{chain.description}</p>
                 <div className="chain-flow">
                   {chain.steps.map((step, index) => (
-                    <span className="chain-step-wrap" key={`${chain.id}-${step}`}>
+                    <span className="chain-step-wrap" key={`${chain.id}-${step.label}`}>
                       {index > 0 && <b className="chain-arrow">→</b>}
-                      <span className={index === chain.steps.length - 1 ? 'chain-step final' : 'chain-step'}>{step}</span>
+                      <button
+                        type="button"
+                        className={`${index === chain.steps.length - 1 ? 'chain-step final' : 'chain-step'}${selectedFlow?.chainId === chain.id && selectedFlow.stepIndex === index ? ' selected' : ''}`}
+                        aria-pressed={selectedFlow?.chainId === chain.id && selectedFlow.stepIndex === index}
+                        onClick={() => inspectFlowStep(chain.id, index, step.eventIds)}
+                      >
+                        {step.label}
+                      </button>
                     </span>
                   ))}
                 </div>
-                <div className="chain-evidence">{chain.eventIds.length} supporting events · {new Set(chain.eventIds.map((id) => analysis.events.find((event) => event.id === id)?.file)).size} source file(s)</div>
+                <div className="chain-evidence">
+                  {chain.eventIds.length} supporting events · {new Set(chain.eventIds.map((id) => analysis.events.find((event) => event.id === id)?.file)).size} source file(s)
+                  {selectedFlow?.chainId === chain.id && (
+                    <button type="button" className="clear-flow-filter" onClick={() => setSelectedFlow(null)}>
+                      Show full investigation
+                    </button>
+                  )}
+                </div>
               </article>
             ))}
           </div>
@@ -391,17 +464,19 @@ export function InvestigationWorkspace({
         </button>
       </div>
       {explorerOpen && (
-        <RawLogExplorer
-          events={visibleEvents}
-          allEvents={analysis.events}
-          masking={masking}
-          utc={utc}
-          ipLabels={ipLabels}
-        />
+        <div ref={explorerSection} className="flow-evidence-target">
+          <RawLogExplorer
+            events={visibleEvents}
+            allEvents={analysis.events}
+            masking={masking}
+            utc={utc}
+            ipLabels={ipLabels}
+          />
+        </div>
       )}
 
       <footer className="workspace-footer">
-        <span><ShieldCheck size={14} /> Parsed and analyzed in this browser tab. No network request was made.</span>
+        <span><ShieldCheck size={14} /> Parsed and correlated in this browser tab. Findings are saved to your account.</span>
         <span>{formatTimestamp(analysis.analyzedAt, utc)} <b>·</b> {analysis.id}</span>
       </footer>
 
@@ -432,4 +507,14 @@ function diffStatus(finding: RcaFinding, baseline: AnalysisResult): 'new' | 'inc
 
 function capitalize(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1)
+}
+
+function formatBucketLabel(timestampMs: number, utc: boolean, includeDate: boolean): string {
+  const options: Intl.DateTimeFormatOptions = {
+    hour: '2-digit',
+    minute: '2-digit',
+    ...(includeDate ? { month: 'short', day: 'numeric' } : {}),
+    ...(utc ? { timeZone: 'UTC' } : {}),
+  }
+  return new Intl.DateTimeFormat(undefined, options).format(new Date(timestampMs))
 }

@@ -12,16 +12,21 @@
 - Analysis results and evidence are stored only in a local SQLite database under
   `%LOCALAPPDATA%\RootLens` by default (configurable with `DATA_DIR`). Original
   lines are retained in the saved analysis to support evidence traceability.
-- Users can remove individual investigations from local history through the UI
-  or `DELETE /api/v1/investigations/{id}`.
+- Account passwords are stored as salted scrypt hashes; bearer session tokens
+  are stored as SHA-256 hashes and expire after the configured session TTL.
+- Investigation API endpoints require a valid session and scope reads, writes,
+  and deletion to the authenticated account.
+- Users can remove individual investigations with
+  `DELETE /api/v1/investigations/{id}`.
 - Uploaded data is not transmitted to external AI services or third parties.
 
 ## Limitations and operator responsibilities
 
-The API has no authentication or authorization and is intended for local
-development bound to loopback. Do not expose it to an untrusted network without
-adding access controls, deployment hardening, and a retention policy.
-Investigations persist until deleted; deleting a row is logical application
-deletion, not a guarantee of forensic media erasure. RootLens does not currently
-mask secrets in saved evidence or reports, so treat exported reports as
-sensitive. Avoid uploading logs you are not authorized to process.
+Authentication is intended for local workspace privacy and does not provide
+rate limiting, MFA, password recovery, or production deployment hardening. Do
+not expose the API to an untrusted network without a security review and
+additional operational controls. Investigations persist until deleted; deleting
+a row is logical application deletion, not a guarantee of forensic media
+erasure. RootLens does not currently mask secrets in saved evidence or server
+reports, so treat the database and exported reports as sensitive. Avoid
+uploading logs you are not authorized to process.

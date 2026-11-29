@@ -65,7 +65,7 @@ export function LandingScreen({
         <div className="ingest-heading">
           <div>
             <h2>Start an investigation</h2>
-            <p>No account. No upload endpoint. Your source files stay in this browser session.</p>
+              <p>Source logs are parsed in this browser. Supported investigations are saved to your private account history.</p>
           </div>
           <div className="local-engine-mark"><LockKeyhole size={15} /> LOCAL ENGINE</div>
         </div>
@@ -195,8 +195,8 @@ export function LandingScreen({
       </section>
 
       <footer className="landing-footer">
-        <span><span className="footer-dot" /> No API requests · no cloud storage · no login</span>
-        <span>ROOTLENS V1 <b>·</b> CYEROM</span>
+        <span><span className="footer-dot" /> Browser-side analysis · account-secured investigation history</span>
+        <span>ROOTLENS INSPECTOR <b>·</b> CYEROM</span>
       </footer>
     </main>
   )

@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import Response
 
+from app.api.routes.auth import get_current_user
 from app.config.settings import Settings, get_settings
 from app.services.history import InvestigationStore
 from app.services.ingestion import LogInputError, ParsedFile, parse_log_file, safe_filename
@@ -101,6 +102,7 @@ async def _parse_uploads(
 @router.post("/investigations/validate")
 async def validate_upload(
     settings: Annotated[Settings, Depends(get_settings)],
+    _: Annotated[dict[str, Any], Depends(get_current_user)],
     files: Annotated[list[UploadFile] | None, File()] = None,
 ) -> dict[str, Any]:
     _, events, metadata = await _parse_uploads(files or [], settings)
@@ -116,27 +118,29 @@ async def validate_upload(
 async def create_investigation(
     settings: Annotated[Settings, Depends(get_settings)],
     store: Annotated[InvestigationStore, Depends(get_investigation_store)],
+    user: Annotated[dict[str, Any], Depends(get_current_user)],
     files: Annotated[list[UploadFile] | None, File()] = None,
 ) -> dict[str, Any]:
     _, events, metadata = await _parse_uploads(files or [], settings)
     investigation_id = str(uuid.uuid4())
     analyzed_at = datetime.now(UTC).isoformat()
     analysis = analyze_events(events, metadata, investigation_id, analyzed_at)
-    store.save(analysis)
+    store.save(analysis, user["user_id"])
     return analysis
 
 
 @router.get("/investigations")
 def list_investigations(
     store: Annotated[InvestigationStore, Depends(get_investigation_store)],
+    user: Annotated[dict[str, Any], Depends(get_current_user)],
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> dict[str, Any]:
-    investigations = store.list(limit)
+    investigations = store.list(limit, user["user_id"])
     return {"investigations": investigations, "count": len(investigations)}
 
 
-def _get_analysis(investigation_id: str, store: InvestigationStore) -> dict[str, Any]:
-    analysis = store.get(investigation_id)
+def _get_analysis(investigation_id: str, store: InvestigationStore, user_id: str) -> dict[str, Any]:
+    analysis = store.get(investigation_id, user_id)
     if analysis is None:
         raise _http_error(404, "investigation_not_found", "Investigation was not found.")
     return analysis
@@ -146,16 +150,18 @@ def _get_analysis(investigation_id: str, store: InvestigationStore) -> dict[str,
 def get_investigation(
     investigation_id: str,
     store: Annotated[InvestigationStore, Depends(get_investigation_store)],
+    user: Annotated[dict[str, Any], Depends(get_current_user)],
 ) -> dict[str, Any]:
-    return _get_analysis(investigation_id, store)
+    return _get_analysis(investigation_id, store, user["user_id"])
 
 
 @router.get("/investigations/{investigation_id}/events")
 def get_event_timeline(
     investigation_id: str,
     store: Annotated[InvestigationStore, Depends(get_investigation_store)],
+    user: Annotated[dict[str, Any], Depends(get_current_user)],
 ) -> dict[str, Any]:
-    analysis = _get_analysis(investigation_id, store)
+    analysis = _get_analysis(investigation_id, store, user["user_id"])
     return {"investigation_id": investigation_id, "events": analysis["events"]}
 
 
@@ -163,8 +169,9 @@ def get_event_timeline(
 def get_correlations(
     investigation_id: str,
     store: Annotated[InvestigationStore, Depends(get_investigation_store)],
+    user: Annotated[dict[str, Any], Depends(get_current_user)],
 ) -> dict[str, Any]:
-    analysis = _get_analysis(investigation_id, store)
+    analysis = _get_analysis(investigation_id, store, user["user_id"])
     return {"investigation_id": investigation_id, "correlations": analysis["correlations"]}
 
 
@@ -172,8 +179,9 @@ def get_correlations(
 def get_recommendations(
     investigation_id: str,
     store: Annotated[InvestigationStore, Depends(get_investigation_store)],
+    user: Annotated[dict[str, Any], Depends(get_current_user)],
 ) -> dict[str, Any]:
-    analysis = _get_analysis(investigation_id, store)
+    analysis = _get_analysis(investigation_id, store, user["user_id"])
     recommendations = [
         {
             "finding_id": finding["finding_id"],
@@ -190,9 +198,10 @@ def get_finding(
     investigation_id: str,
     finding_id: str,
     store: Annotated[InvestigationStore, Depends(get_investigation_store)],
+    user: Annotated[dict[str, Any], Depends(get_current_user)],
     mode: Annotated[Literal["technical", "simple"], Query()] = "technical",
 ) -> dict[str, Any]:
-    analysis = _get_analysis(investigation_id, store)
+    analysis = _get_analysis(investigation_id, store, user["user_id"])
     finding = next(
         (item for item in analysis["findings"] if item["finding_id"] == finding_id),
         None,
@@ -210,9 +219,10 @@ def get_finding(
 def download_report(
     investigation_id: str,
     store: Annotated[InvestigationStore, Depends(get_investigation_store)],
+    user: Annotated[dict[str, Any], Depends(get_current_user)],
     format: Annotated[Literal["json", "pdf"], Query()] = "json",
 ) -> Response:
-    analysis = _get_analysis(investigation_id, store)
+    analysis = _get_analysis(investigation_id, store, user["user_id"])
     if format == "pdf":
         return Response(
             content=pdf_report(analysis),
@@ -232,7 +242,8 @@ def download_report(
 def delete_investigation(
     investigation_id: str,
     store: Annotated[InvestigationStore, Depends(get_investigation_store)],
+    user: Annotated[dict[str, Any], Depends(get_current_user)],
 ) -> Response:
-    if not store.delete(investigation_id):
+    if not store.delete(investigation_id, user["user_id"]):
         raise _http_error(404, "investigation_not_found", "Investigation was not found.")
     return Response(status_code=status.HTTP_204_NO_CONTENT)

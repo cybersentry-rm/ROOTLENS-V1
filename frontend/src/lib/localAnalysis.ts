@@ -78,7 +78,7 @@ export interface ChainAlert {
   badge: string
   severity: 'critical' | 'high'
   description: string
-  steps: string[]
+  steps: Array<{ label: string; eventIds: string[] }>
   windowLabel: string
   eventIds: string[]
 }
@@ -845,11 +845,36 @@ function createFindings(events: LogEvent[]): RcaFinding[] {
   }).sort((a, b) => severityWeight[b.severity] - severityWeight[a.severity] || b.count - a.count)
 }
 
-function eventTimeDistance(left: LogEvent, right: LogEvent): number {
-  if (left.timestampMs !== null && right.timestampMs !== null) {
-    return Math.abs(left.timestampMs - right.timestampMs)
+function sameActor(left: LogEvent, right: LogEvent): boolean {
+  return Boolean(
+    (left.sourceIp && right.sourceIp && left.sourceIp === right.sourceIp) ||
+      (left.username && right.username && left.username === right.username),
+  )
+}
+
+function withinTimeWindow(earlier: LogEvent, later: LogEvent, windowMs: number): boolean {
+  if (earlier.timestampMs === null || later.timestampMs === null) return false
+  const difference = later.timestampMs - earlier.timestampMs
+  return difference >= 0 && difference <= windowMs
+}
+
+function densestWindow(events: LogEvent[], windowMs: number): LogEvent[] {
+  const ordered = events
+    .filter((event) => event.timestampMs !== null)
+    .sort((left, right) => (left.timestampMs ?? 0) - (right.timestampMs ?? 0))
+  let best: LogEvent[] = []
+  let end = 0
+  for (let start = 0; start < ordered.length; start += 1) {
+    end = Math.max(end, start)
+    while (
+      end + 1 < ordered.length &&
+      withinTimeWindow(ordered[start], ordered[end + 1], windowMs)
+    ) {
+      end += 1
+    }
+    if (end - start + 1 > best.length) best = ordered.slice(start, end + 1)
   }
-  return Math.abs(left.lineNumber - right.lineNumber) * 1000
+  return best
 }
 
 function createChains(events: LogEvent[]): ChainAlert[] {
@@ -857,89 +882,122 @@ function createChains(events: LogEvent[]): ChainAlert[] {
   const failed = events.filter((event) => event.ruleId === 'auth-failure')
   const succeeded = events.filter((event) => event.ruleId === 'auth-success')
   const privilege = events.filter((event) => event.ruleId === 'privilege-use')
-  const actorKeys = new Set(failed.map((event) => event.sourceIp ?? event.username ?? event.hostname ?? event.file))
+  const correlationWindowMs = 15 * 60_000
+  const failuresByActor = new Map<string, LogEvent[]>()
 
-  for (const actorKey of actorKeys) {
-    const failures = failed.filter(
-      (event) => (event.sourceIp ?? event.username ?? event.hostname ?? event.file) === actorKey,
-    )
-    const sameActorSuccess = succeeded.filter(
-      (event) =>
-        (event.sourceIp ?? event.username ?? event.hostname ?? event.file) === actorKey &&
-        failures.some((failure) => failure.lineNumber <= event.lineNumber && eventTimeDistance(failure, event) <= 15 * 60_000),
-    )
-    if (failures.length >= 5) {
-      const related = sameActorSuccess.length > 0
-        ? failures.filter((failure) => failure.lineNumber <= sameActorSuccess[0].lineNumber).concat(sameActorSuccess[0])
-        : failures
-      const successStep = sameActorSuccess.length > 0
-      chains.push({
-        id: `chain-auth-${hash(actorKey)}`,
-        title: successStep
-          ? 'Repeated failures followed by a successful login'
-          : 'Repeated authentication failures',
-        badge: successStep ? 'CHAIN ALERT: Failed → Succeeded' : 'CHAIN ALERT: AUTH_FAILURE BURST',
-        severity: successStep ? 'critical' : 'high',
-        description: successStep
-          ? 'Several failed attempts from the same actor were followed by a successful authentication.'
-          : 'A single actor generated a concentrated burst of failed authentication attempts.',
-        steps: [`${failures.length}× AUTH_FAILURE`, ...(successStep ? ['1× AUTH_SUCCESS'] : [])],
-        windowLabel: '15m correlation window',
-        eventIds: related.map((event) => event.id),
+  for (const event of failed) {
+    const actorKey = event.sourceIp
+      ? `ip:${event.sourceIp}`
+      : event.username
+        ? `user:${event.username}`
+        : null
+    if (!actorKey) continue
+    failuresByActor.set(actorKey, [...(failuresByActor.get(actorKey) ?? []), event])
+  }
+
+  for (const [actorKey, failures] of failuresByActor) {
+    const failureBurst = densestWindow(failures, correlationWindowMs)
+    if (failureBurst.length < 5) continue
+
+    const successAfterBurst = succeeded
+      .filter((success) => {
+        const precedingFailures = failures.filter(
+          (failure) =>
+            sameActor(failure, success) &&
+            withinTimeWindow(failure, success, correlationWindowMs),
+        )
+        return densestWindow(precedingFailures, correlationWindowMs).length >= 5
       })
+      .sort((left, right) => (left.timestampMs ?? 0) - (right.timestampMs ?? 0))[0]
+
+    const relatedFailures = successAfterBurst
+      ? failures.filter((failure) => withinTimeWindow(failure, successAfterBurst, correlationWindowMs))
+      : failureBurst
+    const successStep = Boolean(successAfterBurst)
+    const steps: ChainAlert['steps'] = [
+      {
+        label: `${relatedFailures.length}× AUTH_FAILURE`,
+        eventIds: relatedFailures.map((event) => event.id),
+      },
+    ]
+    if (successAfterBurst) {
+      steps.push({ label: '1× AUTH_SUCCESS', eventIds: [successAfterBurst.id] })
     }
+    chains.push({
+      id: `chain-auth-${hash(actorKey)}`,
+      title: successStep
+        ? 'Repeated failures followed by a successful login'
+        : 'Repeated authentication failures',
+      badge: successStep ? 'CHAIN ALERT: Failed → Succeeded' : 'CHAIN ALERT: AUTH_FAILURE BURST',
+      severity: successStep ? 'critical' : 'high',
+      description: successStep
+        ? 'Several failed attempts from the same actor were followed by a successful authentication.'
+        : 'A single actor generated a concentrated burst of failed authentication attempts.',
+      steps,
+      windowLabel: '15m correlation window',
+      eventIds: steps.flatMap((step) => step.eventIds),
+    })
   }
 
   for (const success of succeeded) {
     const elevated = privilege.find(
       (event) =>
-        event.lineNumber >= success.lineNumber &&
-        eventTimeDistance(success, event) <= 15 * 60_000 &&
-        (event.username === success.username || event.hostname === success.hostname),
+        Boolean(success.username && event.username === success.username) &&
+        (!success.hostname || !event.hostname || event.hostname === success.hostname) &&
+        withinTimeWindow(success, event, correlationWindowMs),
     )
     if (!elevated) continue
     const relatedFailures = failed.filter(
       (event) =>
-        event.lineNumber <= success.lineNumber &&
-        eventTimeDistance(event, success) <= 15 * 60_000 &&
-        (event.sourceIp === success.sourceIp || event.username === success.username),
+        sameActor(event, success) && withinTimeWindow(event, success, correlationWindowMs),
     )
     if (relatedFailures.length === 0) continue
+    const steps: ChainAlert['steps'] = [
+      {
+        label: `${relatedFailures.length}× AUTH_FAILURE`,
+        eventIds: relatedFailures.map((event) => event.id),
+      },
+      { label: '1× AUTH_SUCCESS', eventIds: [success.id] },
+      { label: '1× PRIVILEGE_USE', eventIds: [elevated.id] },
+    ]
     chains.push({
       id: `chain-priv-${hash(`${success.id}:${elevated.id}`)}`,
       title: 'Failed login → success → elevated privileges',
       badge: 'CHAIN ALERT: 4625 → 4624 → 4672',
       severity: 'critical',
       description: 'A failed authentication, a later successful logon, and elevated privileges appear in the same actor and host sequence.',
-      steps: [`${relatedFailures.length}× AUTH_FAILURE`, '1× AUTH_SUCCESS', '1× PRIVILEGE_USE'],
+      steps,
       windowLabel: '15m correlation window',
-      eventIds: [...relatedFailures.map((event) => event.id), success.id, elevated.id],
+      eventIds: steps.flatMap((step) => step.eventIds),
     })
   }
 
   const gatewayEvents = events.filter((event) => event.ruleId === 'http-5xx')
   const oomEvents = events.filter((event) => event.ruleId === 'resource-oom')
-  const nearbyOom = gatewayEvents.flatMap((gateway) => {
-    const oom = oomEvents.find(
-      (event) =>
-        eventTimeDistance(gateway, event) <= 15 * 60_000 &&
-        (!gateway.hostname || !event.hostname || gateway.hostname === event.hostname),
-    )
-    if (!oom) return []
+  const nearbyOom = oomEvents.flatMap((oom) => {
+    if (!oom.hostname) return []
     const nearbyGateway = gatewayEvents.filter(
       (event) =>
-        eventTimeDistance(gateway, event) <= 15 * 60_000 &&
-        (!gateway.hostname || !event.hostname || gateway.hostname === event.hostname),
+        event.hostname === oom.hostname &&
+        withinTimeWindow(oom, event, correlationWindowMs),
     )
+    if (nearbyGateway.length === 0) return []
+    const steps: ChainAlert['steps'] = [
+      { label: '1× OOM_TERMINATION', eventIds: [oom.id] },
+      {
+        label: `${nearbyGateway.length}× HTTP_5XX`,
+        eventIds: nearbyGateway.map((event) => event.id),
+      },
+    ]
     return [{
-      id: `chain-resource-${hash(`${gateway.id}:${oom.id}`)}`,
+      id: `chain-resource-${hash(`${oom.id}:${nearbyGateway.map((event) => event.id).join(':')}`)}`,
       title: 'Gateway timeout burst with an OOM termination',
-      badge: 'CHAIN ALERT: 504 → OOM',
+      badge: 'CHAIN ALERT: OOM → 5XX',
       severity: 'critical' as const,
-      description: 'HTTP gateway errors occurred near a memory-exhaustion event. Their timing is a lead to investigate, not proof of cause.',
-      steps: [`${nearbyGateway.length}× HTTP_5XX`, '1× OOM_TERMINATION'],
+      description: 'Gateway errors followed a memory-exhaustion event on the same host. Their timing is a lead to investigate, not proof of cause.',
+      steps,
       windowLabel: '15m correlation window',
-      eventIds: [...nearbyGateway.map((event) => event.id), oom.id],
+      eventIds: steps.flatMap((step) => step.eventIds),
     }]
   })
   chains.push(...nearbyOom)

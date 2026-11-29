@@ -109,8 +109,29 @@ export interface ValidationResult {
   preview: LogEvent[]
 }
 
+export interface AuthUser {
+  user_id: string
+  email: string
+}
+
+let authToken: string | null = null
+
+export function setAuthToken(token: string | null): void {
+  authToken = token
+  if (token) sessionStorage.setItem('rootlens-token', token)
+  else sessionStorage.removeItem('rootlens-token')
+}
+
+function authorizationHeaders(): Headers {
+  const headers = new Headers()
+  if (authToken) headers.set('Authorization', `Bearer ${authToken}`)
+  return headers
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`/api/v1${path}`, init)
+  const headers = new Headers(init?.headers)
+  authorizationHeaders().forEach((value, key) => headers.set(key, value))
+  const response = await fetch(`/api/v1${path}`, { ...init, headers })
   if (!response.ok) {
     let message = `Request failed (${response.status})`
     try {
@@ -138,6 +159,30 @@ export function checkHealth(signal?: AbortSignal): Promise<{ status: string; ser
   return request('/health', { signal })
 }
 
+export function register(email: string, password: string): Promise<AuthUser> {
+  return request('/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  })
+}
+
+export function login(email: string, password: string): Promise<{ user: AuthUser; access_token: string }> {
+  return request('/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  })
+}
+
+export function getCurrentUser(): Promise<AuthUser> {
+  return request('/auth/me')
+}
+
+export function logout(): Promise<void> {
+  return request('/auth/logout', { method: 'POST' })
+}
+
 export function validateFiles(files: File[]): Promise<ValidationResult> {
   return request('/investigations/validate', { method: 'POST', body: formData(files) })
 }
@@ -161,6 +206,7 @@ export function deleteInvestigation(id: string): Promise<void> {
 export async function downloadReport(id: string, format: 'json' | 'pdf'): Promise<void> {
   const response = await fetch(
     `/api/v1/investigations/${encodeURIComponent(id)}/report?format=${format}`,
+    { headers: authorizationHeaders() },
   )
   if (!response.ok) {
     let message = `Report download failed (${response.status})`

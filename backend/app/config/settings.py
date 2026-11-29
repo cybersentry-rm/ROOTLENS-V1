@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     max_upload_size_bytes: int = Field(default=10 * 1024 * 1024, gt=0)
     max_upload_files: int = Field(default=10, gt=0)
     max_request_size_bytes: int = Field(default=25 * 1024 * 1024, gt=0)
+    session_ttl_seconds: int = Field(default=7 * 24 * 60 * 60, gt=0)
 
 
 @lru_cache

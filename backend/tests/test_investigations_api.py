@@ -3,18 +3,30 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from app.api.routes.auth import get_auth_store
 from app.api.routes.investigations import get_investigation_store
 from app.config.settings import Settings, get_settings
 from app.main import app
+from app.services.auth import AuthStore
 from app.services.history import InvestigationStore
 
 
 @pytest.fixture
 def client(tmp_path):
-    app.dependency_overrides[get_investigation_store] = lambda: InvestigationStore(
-        tmp_path / "investigations.sqlite3"
-    )
+    database_path = tmp_path / "investigations.sqlite3"
+    app.dependency_overrides[get_investigation_store] = lambda: InvestigationStore(database_path)
+    app.dependency_overrides[get_auth_store] = lambda: AuthStore(database_path)
     with TestClient(app) as test_client:
+        response = test_client.post(
+            "/api/v1/auth/register",
+            json={"email": "analyst@example.com", "password": "secure-example-password"},
+        )
+        assert response.status_code == 201
+        token = test_client.post(
+            "/api/v1/auth/login",
+            json={"email": "analyst@example.com", "password": "secure-example-password"},
+        ).json()["access_token"]
+        test_client.headers["Authorization"] = f"Bearer {token}"
         yield test_client
     app.dependency_overrides.clear()
 
